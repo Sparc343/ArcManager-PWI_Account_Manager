@@ -12,7 +12,7 @@
 # Change them with the gear button in the program. To edit the file by hand, save it and restart the program.
 # A copy of ArcManager.ini placed next to this script is used instead of that one (portable mode).
 # Program version, shown in the log and in the settings window. >>> Change it here when you release a new version. <<<
-$AppVersion = 'v23.NOV.2026'
+$AppVersion = 'v17.DEC.2026'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ScriptPath = $MyInvocation.MyCommand.Path
 $ConfigDir = Join-Path $env:APPDATA 'ArcManager'
@@ -827,6 +827,12 @@ function Get-GamePids {
     } else {
         @(Get-Process -Name 'elementclient', 'elementclient_64' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     }
+}
+# EVERY game client of BOTH server lists (OFFICIAL names + the PRIVATE process names), however it was started
+function Get-AllGamePids {
+    $names = @('elementclient', 'elementclient_64')
+    $names += @($PrivateProcessNames.Split(',') | ForEach-Object { ($_.Trim() -replace '\.exe$', '') } | Where-Object { $_ -ne '' })
+    @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } | Select-Object -Unique)
 }
 function Get-ArcPids {
     @(Get-Process -Name 'Arc' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
@@ -2770,6 +2776,23 @@ $updBtn.ForeColor = [System.Drawing.Color]::White
 $updBtn.UseVisualStyleBackColor = $false
 $updBtn.Add_Click({ Start-UpdateClient })
 $form.Controls.Add($updBtn)
+# STOP ALL: the same column and width as the STOP buttons, the same height as Update Client
+$stopAllBtn = New-Object System.Windows.Forms.Button
+$stopAllBtn.Text = "STOP`nALL"
+$stopAllBtn.UseMnemonic = $false
+$stopAllBtn.TextAlign = 'MiddleCenter'
+$stopAllBtn.FlatStyle = 'Flat'
+$stopAllBtn.FlatAppearance.BorderSize = 0
+$stopAllBtn.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$stopAllBtn.Size = New-Object System.Drawing.Size(76, 36)
+$stopAllBtn.Location = New-Object System.Drawing.Point(817, 14)
+$stopAllBtn.Anchor = 'Top,Left'
+$stopAllBtn.BackColor = [System.Drawing.Color]::FromArgb(70, 70, 80)
+$stopAllBtn.ForeColor = [System.Drawing.Color]::White
+$stopAllBtn.UseVisualStyleBackColor = $false
+$stopAllBtn.Enabled = $false   # enabled by the timer while a game client is running
+$stopAllBtn.Add_Click({ Stop-AllClients })
+$form.Controls.Add($stopAllBtn)
 $form.Add_Resize({
     $modeBtn.Left = [math]::Max(230, [int](($form.ClientSize.Width - 240) / 2))
     $updBtn.Left = (Get-UpdateBtnLeft)
@@ -3206,11 +3229,66 @@ function Test-SignInBusy {
 function Update-UpdateButton {
     if ($updBtn -eq $null) { return }
     $ok = (-not (Test-SignInBusy))
+    if ($stopAllBtn -ne $null) {   # STOP ALL is available while at least one game client (of either list) is running
+        $any = (@(Get-AllGamePids).Count -gt 0)
+        if ($stopAllBtn.Enabled -ne $any) { $stopAllBtn.Enabled = $any }
+    }
     if ($updBtn.Enabled -ne $ok) {
         $updBtn.Enabled = $ok
         if ($ok) { $updBtn.BackColor = [System.Drawing.Color]::FromArgb(40, 150, 75); $updBtn.ForeColor = [System.Drawing.Color]::White }
         else { $updBtn.BackColor = [System.Drawing.Color]::FromArgb(32, 87, 49); $updBtn.ForeColor = [System.Drawing.Color]::FromArgb(110, 110, 118) }
     }
+}
+# a small modal question with two buttons (a plain message box cannot have these captions); $true = first button
+function Show-AskTwoButtons([string]$title, [string]$text, [string]$okText, [string]$cancelText) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = $title
+    $dlg.AutoScaleMode = 'None'
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $dlg.ShowInTaskbar = $false
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.ClientSize = New-Object System.Drawing.Size(520, 170)
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = $text
+    $lbl.UseMnemonic = $false
+    $lbl.Location = New-Object System.Drawing.Point(20, 18)
+    $lbl.Size = New-Object System.Drawing.Size(480, 90)
+    $bo = New-Object System.Windows.Forms.Button
+    $bo.Text = $okText
+    $bo.UseMnemonic = $false
+    $bo.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+    $bo.Location = New-Object System.Drawing.Point(20, 122)
+    $bo.Size = New-Object System.Drawing.Size(300, 32)
+    $bo.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $bc = New-Object System.Windows.Forms.Button
+    $bc.Text = $cancelText
+    $bc.Location = New-Object System.Drawing.Point(332, 122)
+    $bc.Size = New-Object System.Drawing.Size(168, 32)
+    $bc.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.Controls.AddRange(@($lbl, $bo, $bc))
+    $dlg.AcceptButton = $bc    # Enter = the safe choice
+    $dlg.CancelButton = $bc    # Esc = cancel
+    $dlg.ActiveControl = $bc
+    $res = $dlg.ShowDialog($form)
+    $dlg.Dispose()
+    return ($res -eq [System.Windows.Forms.DialogResult]::OK)
+}
+# STOP ALL: force closes every game client of both lists (OFFICIAL and PRIVATE), however they were started
+function Stop-AllClients {
+    $all = @(Get-AllGamePids)
+    if ($all.Count -eq 0) { return }
+    if ($ConfirmStop) {
+        $ans = [System.Windows.Forms.MessageBox]::Show('Force close ALL ' + $all.Count + " running game client(s)?`n`nThis ends them immediately. Anything unsaved in the game is lost.", 'Stop all clients', 'YesNo')
+        if ($ans -ne 'Yes') { return }
+    }
+    foreach ($id in $all) { Stop-ProcessLogged ([int]$id) }
+    $left = @(Get-AllGamePids).Count
+    Write-Log ('STOP ALL button: closed ' + ($all.Count - $left) + ' of ' + $all.Count + ' game client(s)')
+    if ($left -gt 0) { [void][System.Windows.Forms.MessageBox]::Show($form, 'Some game clients could not be closed. Close them yourself (Task Manager).', 'Stop all clients', 'OK', 'Warning') }
+    Update-UpdateButton
 }
 function Start-UpdateClient {
     if (Test-SignInBusy) {
@@ -3225,6 +3303,22 @@ function Start-UpdateClient {
         else { $m += "`n`nSet it with the gear icon > Basic > Patcher Location." }
         [void][System.Windows.Forms.MessageBox]::Show($form, $m, 'Update Client', 'OK', 'Information')
         return
+    }
+    # open game clients would block the patcher from writing its files: ask, then close them (nothing is asked when none is running)
+    $running = @(Get-AllGamePids)
+    if ($running.Count -gt 0) {
+        $q = "Open game client(s) detected, must be closed to continue with the update...`n`nRunning now: " + $running.Count + " game client(s).`nClosing is immediate (the same as STOP); anything not saved in the game is lost."
+        if (-not (Show-AskTwoButtons 'Update Client' $q 'FORCE CLOSE ALL CLIENTS & UPDATE' 'CANCEL UPDATE')) {
+            Write-Log ('Update Client: cancelled (' + $running.Count + ' game client(s) running)')
+            return
+        }
+        Write-Log ('Update Client: closing ' + $running.Count + ' game client(s) first')
+        foreach ($id in $running) { Stop-ProcessLogged ([int]$id) }
+        for ($wait = 0; $wait -lt 25 -and @(Get-AllGamePids).Count -gt 0; $wait++) { Start-Sleep -Milliseconds 200 }   # up to 5 seconds until they are really gone
+        if (@(Get-AllGamePids).Count -gt 0) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, "A game client could not be closed, so the update was not started.`n`nClose it yourself and try again.", 'Update Client', 'OK', 'Warning')
+            return
+        }
     }
     try {
         $flags = $PatcherFlags
@@ -3951,6 +4045,7 @@ $form.Controls.Add($logBtn)
 $script:TipMain = New-Object System.Windows.Forms.ToolTip
 $script:TipMain.SetToolTip($gearBtn, 'Settings   (F1 = Help)')
 $script:TipMain.SetToolTip($updBtn, "Opens the game's launcher / patcher so you can update the game client (no sign-in needed). Updates are NOT detected automatically - keep the client up to date yourself. Set the location with the gear icon (Basic page for OFFICIAL, Private Servers page for PRIVATE).")
+$script:TipMain.SetToolTip($stopAllBtn, "Force closes ALL running game clients - OFFICIAL and PRIVATE, however they were started. Greyed out while no game client is running.")
 foreach ($r in $script:Rows) {
     $script:TipMain.SetToolTip($r.Del, $script:DelTipText)
     $script:TipMain.SetToolTip($r.Grip, $script:GripTipText)
@@ -5204,18 +5299,18 @@ Both run only one copy at a time (you cannot start the C++ and PowerShell versio
 
 - Any number of accounts, each with **username, password and a note** (for example the character name).
 - **One-click sign-in**: closes any old Arc, starts Arc, signs in, and takes you to the running game client. Two **Launcher Modes** (see *Launcher Modes and automation* below): **Hidden Arc Mode** (the default; Arc's window is kept off-screen) or **Show Arc Mode** (Arc's window is shown and the login is typed into it).
-- **Optional full automation** (Show Arc Mode): *Auto-click Play (arc)* and *Auto-click Start (launcher/patcher)* press those two buttons for you. Hidden Arc Mode always clicks both.
-- Closes Arc **the instant the launcher / patcher is detected** (no delay or choice settings any more), and force-closes the launcher / patcher itself the instant the game client starts.
+- **Optional full automation** (Show Arc Mode): *Auto-Click Play (Arc)* and *Auto-Click Start (Launcher/Patcher)* press those two buttons for you. Hidden Arc Mode always clicks both.
+- Closes Arc **the instant the launcher / patcher is detected** and force-closes the launcher / patcher itself the instant the game client starts.
 - Small always-on-top status pop-ups (**Obtaining ARC / PWI TOKEN Now** and **Starting Game**) so you always know the program is busy. The *Starting Game* pop-up also reminds you to check for updates manually if the start fails.
 - An **Update Client** button (green, at the top of the window) that opens the game's launcher / patcher without signing in to anything, so you can update the game client. **Updates are never detected automatically - you have to do them yourself** (see *Updating the game client (manual)* below).
 - **CANCEL** (the SIGN IN button turns into CANCEL while working) closes Arc, the launcher and the patcher that this sign-in started.
-- **STOP** closes that account's game client.
+- **STOP** closes that account's game client. **STOP ALL** (top of the STOP column) closes ALL running game clients at once - OFFICIAL and PRIVATE, however they were started.
 - Game client windows are **renamed to the note of their row**, so multiple clients are easy to tell apart.
 - **Remembers running game clients**: close and reopen the manager and it recognises the clients it started (by process id and start time).
 - **Private server mode**: a switch on the main window turns the manager into an account manager for private servers (no Arc), with its own account list. See *Private servers* below.
 - **Re-ordering accounts** by dragging the grip (three lines) at the left of every row up or down as far as you like, or with **Alt+Up** / **Alt+Down**.
 - **Deleting accounts** with a minus button on every row: click (asks first), Shift+click (no question), or Control+click several rows and press Alt+D. **Alt+A** selects ALL rows (then Alt+D deletes them, after asking).
-- **Built-in help**: press **F1** (a small "Help~F1" reminder is shown at the bottom of the main window) to read this README inside the program, nicely formatted, in a window with the same size and position as the main window. It is compiled into the program, so you can share **just the .exe** (or just the .ps1 script) and everything needed, README included, goes with it.
+- **Built-in help**: press **F1** (a small "Help~F1" reminder is shown in the upper-right corner of the main window) to read this README inside the program, nicely formatted, in a window with the same size and position as the main window. It is compiled into the program, so you can share **just the .exe** (or just the .ps1 script) and everything needed, README included, goes with it.
 - **Import / Export** of the accounts list as a text file.
 - A built-in **settings window** (gear icon) with *Basic*, *Advanced* (sub-tabs *Shared Settings*, *Hidden Arc Mode* and *Show Arc Mode*) and *Private Servers* pages, and a **log viewer** (paper icon) with *Copy log to clipboard*.
 - Optional background picture (a nice default is built into both versions: into the .exe, and into the script as a text block at its end).
@@ -5250,12 +5345,13 @@ The first time, the manager looks for `Arc.exe` by itself (a running Arc, the li
 
 The green **Update Client** button (top of the main window, half-way between the **PWI** title and the OFFICIAL / PRIVATE switch) makes that easy:
 
-1. Set the **Patcher Location** once: gear icon > **Basic** (directly under *Arc Location*) for the official game, or gear icon > **Private Servers** (directly under *Command-Line Flags*) for private servers. Pick the game's launcher / patcher program (for example `launcher.exe` or `patcher.exe` in the game's folder) with **Browse...**. The **Command-line flags** box on the same line is filled in with `arc:1` (the patcher needs it to start Arc); you can change it if that ever changes.
+1. Set the **Patcher Location** once: gear icon > **Basic** (directly under *Arc Location*) for the official game, or gear icon > **Private Servers** (directly under *Command-Line Flags*) for private servers. Pick the game's launcher / patcher program (for example `launcher.exe` or `patcher.exe` in the game's folder) with **Browse...**. The **Command-Line Flags** box on the same line is filled in with `arc:1` (the patcher needs it to start Arc); you can change it if that ever changes.
 2. Press **Update Client**. The button opens the patcher (with those flags) for the mode you are in (OFFICIAL or PRIVATE). You do not need to sign in first.
 3. **The patcher is shown normally - never hidden, and nothing is clicked for you.** Use it yourself and let it finish updating the game.
 
 Good to know:
 
+- **Open game clients are closed first.** A running client would stop the patcher from writing its files, so when **Update Client** finds any game client running (from **both** lists, OFFICIAL and PRIVATE, however it was started) it asks first: **FORCE CLOSE ALL CLIENTS & UPDATE** closes them all and then opens the patcher, **CANCEL UPDATE** does nothing. With no client running there is no question. Anything not saved in the game is lost.
 - If the Patcher Location is empty or wrong, the button tells you where to set it.
 - The button is greyed out while a sign-in is in progress, so the patcher you open yourself is never mixed up with the one a sign-in starts.
 - Whenever the **Starting Game** pop-up is on screen it reminds you: *(Check for updates [manually] if this fails)*.
@@ -5267,13 +5363,14 @@ Good to know:
 
 | Control | What it does |
 |---|---|
-| **Update Client** (green button, top, between the **PWI** title and the OFFICIAL / PRIVATE switch) | Opens the game's launcher / patcher (see *Updating the game client (manual)*) so you can update the game client yourself. Works without signing in. The location is set with **Patcher Location** in the settings, separately for OFFICIAL and PRIVATE. Greyed out while a sign-in is in progress. |
+| **Update Client** (green button, top, between the **PWI** title and the OFFICIAL / PRIVATE switch) | Opens the game's launcher / patcher (see *Updating the game client (manual)*) so you can update the game client yourself. Works without signing in. The location is set with **Patcher Location** in the settings, separately for OFFICIAL and PRIVATE. If game clients are running it first asks to close them (both lists). Greyed out while a sign-in is in progress. |
 | **OFFICIAL Servers / PRIVATE Servers** switch | At the top of the window. OFFICIAL Servers = the game through Arc (the default). PRIVATE Servers = private servers, see below. Each mode has its own account list, and the window title shows the mode ("PWI Account Manager - Official Servers" / "- Private Servers"). The manager opens in the mode it was closed in. |
 | **Drag handle** (three lines, far left of every row) | Press and hold the left mouse button on it and drag the row up or down: a blue line shows where the row will land, and the list scrolls by itself when you hold the mouse near its top or bottom edge. Let go to drop it (**Esc** while dragging cancels). The whole row (texts, running game client, status) moves with it and the new order is saved right away. **Keyboard:** press **Alt+Up** or **Alt+Down** while the cursor is in any box of a row to move that row one place. The handle is greyed out while a sign-in is in progress, and when there is only one row. |
 | **Minus button** (right of the drag handle) | Deletes that account. It is grey and turns red when you point at it. **Click** = delete, after a confirmation that shows the username and note. **Shift+click** = delete without asking. **Control+click** = select the row (it turns red with a ring) so you can select several; then press **Alt+D** to delete them all (it asks once; **Esc** clears the selection). Press **Alt+A** to select **all** rows at once (rows that are busy are skipped), then **Alt+D**. A counter next to the buttons shows how many rows are selected. A deleted account is gone from the list immediately and the list is saved right away (`accounts.txt.bak` keeps the version from before). The minus is greyed out for an account whose game client is running, and for all rows while a sign-in is in progress. There is always at least one row: deleting the last one just empties it. Rows left completely empty are also removed when you close the manager. |
 | Username / Password / Notes | One account per row. The note is also used as the game window title. |
 | **SIGN IN** | Signs in that account. While it works the button reads **CANCEL**. |
-| **STOP** | Force-closes that account's game client (asks first if you enabled *Ask before stopping*). |
+| **STOP** | Force-closes that account's game client (asks first if you enabled *Ask Before Stopping a Game Client*). |
+| **STOP ALL** (top of the STOP column) | Force-closes ALL running game clients of BOTH lists (OFFICIAL and PRIVATE), however they were started (asks first if you enabled *Ask Before Stopping a Game Client*). Greyed out while no game client is running. |
 | Status text | Shows what is happening. Messages like *Stopped* or *Cancelled* return to *Idle* after a while. Running clients show their **PID**. |
 | **+ Add account** | Adds an empty row. |
 | **Import...** | Adds accounts from a text file in the same format as `accounts.txt` (`username`, `password`, `note`, separated by tabs). Accounts whose username is already in the list are skipped, never overwritten. |
@@ -5304,7 +5401,7 @@ Open the **gear icon**. Changes take effect **immediately** after *SAVE CONFIGUR
 *LOAD DEFAULTS* only fills in the standard values; nothing is saved until you press Save.
 *OPEN SETTINGS FOLDER* opens the folder with all of the program's files.
 
-Settings that were dropped in a newer version (`PrivateStartDir`, `PrivateNoticeShown`, `LauncherGraceSeconds`, `GraceSeconds`, `CloseArcAt`) are removed from the file automatically. Everything is stored in a plain text file, `ArcManager.ini`, which you can also edit by hand (save it and restart the
+Everything is stored in a plain text file, `ArcManager.ini`, which you can also edit by hand (save it and restart the
 manager). Comments in the file are kept when the program saves. Default values changed in a newer version only apply to a new settings file (or after *LOAD DEFAULTS* + Save); a settings file you already have keeps its saved values.
 
 | Key | Default | Window label | Meaning |
@@ -5322,7 +5419,7 @@ manager). Comments in the file are kept when the program saves. Default values c
 | `PauseAfterPopupMs` | `1500` | Pause After the Pop-Up (ms) | Pause after those presses (only used when the count is above 0). |
 | `ClearBackspaces` | `0` | Backspaces to Clear a Box | Backspaces pressed before typing the username and the password, to remove old text (`0` = none). |
 | `EnterAfterPassword` | `1` | Press Enter After the Password | Presses Enter after the password to log in. Turn it off if you want to press it yourself. |
-| `ConfirmStop` | `0` | Ask Before Stopping a Game Client | Confirmation before STOP. |
+| `ConfirmStop` | `0` | Ask Before Stopping a Game Client | Confirmation before STOP and STOP ALL. |
 | `KillArcOnStart` | `1` | Close Running Arc at Start / Sign-In | Closes a leftover Arc when the manager starts and before each sign-in. |
 | `RenameGameWindows` | `1` | Rename Game Windows to Notes | Sets each game window's title to its row's note. |
 | `ShowStorageHint` | `0` | Show Plain-Text Storage Notice | Shows a note at the bottom of the window that accounts are stored as plain text. |
@@ -5341,7 +5438,7 @@ manager). Comments in the file are kept when the program saves. Default values c
 | `StatusResetSeconds` | `30` | Reset Status After | Seconds until *Stopped / Cancelled / Timed out* return to *Idle* (`0` = never). *(Advanced > Shared Settings)* |
 | `PatcherStartPollIntervalMs` | `2000` | Click Start Every (ms) | How often **Start** is clicked while waiting for the launcher / patcher to finish and launch the game. *(Advanced > Shared Settings)* |
 | `PatcherStartTimeoutSeconds` | `180` | Give Up Clicking After (sec) | Stop clicking **Start** after this long. *(Advanced > Shared Settings)* |
-| *(the labels in the PowerShell version are worded a little differently)* | | | Applies to the five `Hidden...` rows below. |
+| *(the labels in the PowerShell version are worded a little differently)* | | | Applies to the `Hidden...` rows below. |
 | `HiddenKeyDelayMs`, `HiddenCharDelayMs`, `HiddenPostTabDelayMs`, `HiddenPostFieldDelayMs`, `HiddenHideSettleDelayMs` | `20` each | Key Press Delay, Typed Character Delay, Pause After Tab / a Field / Hiding Sign In (ms) | Tiny pauses used while the login is typed into the off-screen Arc. *(Advanced > Hidden Arc Mode)* |
 | `HiddenSignInTimeoutSeconds`, `HiddenSignInPollIntervalMs` | `300`, `1000` | Sign In Window Timeout (sec), Poll Interval (ms) | How long to wait for Arc's Sign In window, and how often to check for it. *(Advanced > Hidden Arc Mode)* |
 | `HiddenMainWindowInitialDelayMs`, `HiddenMainWindowTimeoutSeconds`, `HiddenMainWindowPollIntervalMs` | `1600`, `60`, `1000` | Initial Delay Before Play (ms), Main Window Timeout (sec), Poll Interval (ms) | After the login is submitted: how long to wait before looking for Arc's real main window (too soon can find an unfinished placeholder), how long to keep looking, and how often. *(Advanced > Hidden Arc Mode)* |
@@ -5389,23 +5486,23 @@ The program never creates it by itself.
 | Mode | What happens |
 |---|---|
 | **Hidden Arc Mode** (default) | Arc's window is hidden throughout the login process (it may flicker very briefly on your screen). The manager types the login, clicks **Play**, and closes Arc the instant the launcher / patcher is detected. **The game's launcher / patcher window is hidden too** (kept off-screen while **Start** is clicked for you, until the game client starts); there is no separate setting for this. A pop-up reading **Obtaining ARC / PWI TOKEN Now** is shown meanwhile, and disappears the moment the launcher / patcher is detected. |
-| **Show Arc Mode** | Arc's window is shown, and so is the launcher / patcher (it is never hidden in this mode). With *Auto-fill* on, the login is typed into it (the old pop-up method; its timing is on *Advanced > Show Arc Mode*). With *Auto-click Play (arc)* also on, **Play** is clicked for you too; otherwise you click it yourself. |
+| **Show Arc Mode** | Arc's window is shown, and so is the launcher / patcher (it is never hidden in this mode). With *Auto-Fill Username and Password* on, the login is typed into it (types into Arc's visible window; its timing is on *Advanced > Show Arc Mode*). With *Auto-Click Play (Arc)* also on, **Play** is clicked for you too; otherwise you click it yourself. |
 
-**Starting the game.** In Hidden Arc Mode (always) or in Show Arc Mode with *Auto-click Start (launcher/patcher)* on, the manager keeps clicking **Start** on the launcher / patcher until it succeeds, then waits for the game client. A second pop-up, **Starting Game**, is shown meanwhile and closes the instant the game client (`elementclient.exe` or `elementclient_64.exe`) is detected (or on CANCEL / timeout); at its bottom it shows *(Check for updates [manually] if this fails)* - if the start fails, the game client may simply be out of date (see *Updating the game client (manual)*). With the option off, press **Start** yourself; the manager still recognises the game client. The moment the game client starts, the launcher / patcher that sign-in started is **force-closed** (it can otherwise linger for a long time); this has no setting. It is skipped while another account is still signing in or waiting for its client, so that account's launcher is never closed by mistake.
+**Starting the game.** In Hidden Arc Mode (always) or in Show Arc Mode with *Auto-Click Start (Launcher/Patcher)* on, the manager keeps clicking **Start** on the launcher / patcher until it succeeds, then waits for the game client. A second pop-up, **Starting Game**, is shown meanwhile and closes the instant the game client (`elementclient.exe` or `elementclient_64.exe`) is detected (or on CANCEL / timeout); at its bottom it shows *(Check for updates [manually] if this fails)* - if the start fails, the game client may simply be out of date (see *Updating the game client (manual)*). With the option off, press **Start** yourself; the manager still recognises the game client. The moment the game client starts, the launcher / patcher that sign-in started is **force-closed** (it can otherwise linger for a long time); this has no setting. It is skipped while another account is still signing in or waiting for its client, so that account's launcher is never closed by mistake.
 
 **Advanced page sub-tabs**
 
-- **Shared Settings** (opens first): settings used by both modes - *Game wait after close*, *Rename duration*, *Reset status after*, *Click Start every*, *Give up clicking after*.
+- **Shared Settings** (opens first): settings used by both modes - *Game Wait After Close*, *Rename Duration*, *Reset Status After*, *Click Start Every*, *Give Up Clicking After*.
 - **Hidden Arc Mode**: the timing of the hidden sign-in. Greyed out while Show Arc Mode is selected.
-- **Show Arc Mode**: the timing of the visible auto-fill method, and *Give up after*. Greyed out while Hidden Arc Mode is selected.
+- **Show Arc Mode**: the timing of the visible auto-fill method, and *Give Up After*. Greyed out while Hidden Arc Mode is selected.
 
 ### PWI must be the first game in Arc's library
 
-The automatic **Play** click (always in Hidden Arc Mode, and in Show Arc Mode when *Auto-click Play (arc)* is on) is sent to a fixed spot on Arc's main window: the **first game in Arc's library list**. If **Perfect World International is not the first game there, a different Arc game may be started instead.** This matters if you also play other games through Arc.
+The automatic **Play** click (always in Hidden Arc Mode, and in Show Arc Mode when *Auto-Click Play (Arc)* is on) is sent to a fixed spot on Arc's main window: the **first game in Arc's library list**. If **Perfect World International is not the first game there, a different Arc game may be started instead.** This matters if you also play other games through Arc.
 
-Recommended: in Arc's library, **sort by "last played"** (if your version of Arc offers it) and make sure **PWI was the last game you played before using the manager**. After that the manager keeps it that way by itself, because every game it starts is PWI - until you start another game from Arc, which moves that game to the top. If in doubt, open Arc, check that PWI is first, and close it again. Show Arc Mode without *Auto-click Play (arc)* does not have this limit, since you click Play yourself.
+Recommended: in Arc's library, **sort by "last played"** (if your version of Arc offers it) and make sure **PWI was the last game you played before using the manager**. After that the manager keeps it that way by itself, because every game it starts is PWI - until you start another game from Arc, which moves that game to the top. If in doubt, open Arc, check that PWI is first, and close it again. Show Arc Mode without *Auto-Click Play (Arc)* does not have this limit, since you click Play yourself.
 
-Clicks are sent to the windows as messages, so they work even when a window is hidden or in the background. They use fixed positions measured on Arc's main window and on the game patcher (`984 x 744`); if a future Arc or patcher update moves its buttons, the automatic clicks may miss and you can simply click the button yourself (turn the matching *Auto-click* option off if it gets in the way).
+Clicks are sent to the windows as messages, so they work even when a window is hidden or in the background. They use fixed positions measured on Arc's main window and on the game patcher (`984 x 744`); if a future Arc or patcher update moves its buttons, the automatic clicks may miss and you can simply click the button yourself (turn the matching *Auto-Click* option off if it gets in the way).
 
 ---
 
@@ -5416,13 +5513,13 @@ top of the main window) and it works as an account manager for them. The manager
 
 **Set it up** (gear icon > **Private Servers**):
 
-1. **Client or launcher location**: the program to start. Usually the server's game client (`elementclient.exe`), but it can
+1. **Client or Launcher Location**: the program to start. Usually the server's game client (`elementclient.exe`), but it can
    also be a launcher or patcher. It is started with administrator rights, in its own folder.
 2. **Command-Line Flags**: passed exactly as typed. The usual ones (`game:cpw nocheck startbypatcher console:1`) are filled in; change them if your server needs different flags. Never put your password here.
 3. **Patcher Location** (optional, with its own **Command-Line Flags** box on the same line, empty by default): the private server's launcher / patcher. The green **Update Client** button opens it while PRIVATE Servers is selected, so you can update that server's client by hand. It is never started by SIGN IN.
-4. **Process name(s)**: the real game client. If you start a launcher, the manager waits until one of these processes appears.
+4. **Process Name(s) to Wait for**: the real game client. If you start a launcher, the manager waits until one of these processes appears.
 5. The **typing sequence**: Enter *or Escape* for the start-up pop-up (you choose the key, and how many presses; `0` if your client has none), a pause, the username, a
-   pause, Tab, a pause, the password, a pause, Enter. All counts and pauses can be changed (and *Backspaces to clear a box* removes old text such as a remembered username first, `0` = off), because every server and every
+   pause, Tab, a pause, the password, a pause, Enter. All counts and pauses can be changed (and *Backspaces to Clear a Box* removes old text such as a remembered username first, `0` = off), because every server and every
    computer is different.
 
 **What SIGN IN does in private mode:** starts the program, waits for the game client and its window, waits a few seconds,
@@ -5434,7 +5531,7 @@ never touched in private mode, so an official game that is already running is sa
 
 - Each mode has its **own account list** (`accounts-private.txt`). This keeps your official Arc password from ever being typed
   into a private server by mistake. **Use different passwords for private servers**: they are run by other people.
-- A warning explains this every time you switch to Private Servers. Turn it off with *Show a warning when switching to Private Servers* on the Private Servers page.
+- A warning explains this every time you switch to Private Servers. Turn it off with *Show a Warning When Switching to Private Servers* on the Private Servers page.
 - If the keys do not reach the game, or the login is typed too early, raise the pauses and the wait before the first key.
   The log (paper icon) records every step.
 - Servers that use a launcher with its own login form, or a web login, cannot be filled in this way.
@@ -5468,13 +5565,13 @@ settings. It contains **no paths, usernames or passwords**, so it is safe to pas
 
 1. Click the **paper icon**, then **COPY LOG TO CLIPBOARD**, and look at (or share) the text.
 2. *Arc not found*: set **Arc Location** with the gear icon (Browse...).
-3. *Typing goes to the wrong box or too early* (Show Arc Mode): **Advanced > Show Arc Mode** - raise **Login delay**, or change the **Tabs** values. If Arc shows a message before its login page, use *Login pop-up and typing* on the same page.
-4. *Game windows are not renamed*: check *Rename game windows to Notes*, that the row has a note, and raise
-   **Rename duration** on a slow computer.
+3. *Typing goes to the wrong box or too early* (Show Arc Mode): **Advanced > Show Arc Mode** - raise **Login Delay**, or change the **Tabs** values. If Arc shows a message before its login page, use *Login pop-up and typing* on the same page.
+4. *Game windows are not renamed*: check *Rename Game Windows to Notes*, that the row has a note, and raise
+   **Rename Duration** on a slow computer.
 5. *The game will not start, or asks to be updated, after a game update*: the game client is out of date and updates are never detected automatically. Press the green **Update Client** button (set **Patcher Location** first if it asks) and let the patcher finish, then sign in again.
 6. *Update Client says the Patcher Location is not set*: gear icon > Basic > **Patcher Location** (OFFICIAL) or gear icon > Private Servers > **Patcher Location** (PRIVATE), then **Browse...**.
 7. *A different Arc game starts*: PWI is not the first game in Arc's library list - see *PWI must be the first game in Arc's library*.
-8. *Hidden Arc Mode does not get past a step* (or a pop-up stays): see the log; raise the matching timeout on **Advanced > Hidden Arc Mode**, or switch to **Show Arc Mode** on the Basic page. *A launcher / patcher is invisible and seems stuck* (Hidden Arc Mode hides it): press **CANCEL** on the row (that closes it), or switch to **Show Arc Mode** to see what it is asking. *Start is not clicked*: check *Auto-click Start*, and raise **Give up clicking after** on **Advanced > Shared Settings**.
+8. *Hidden Arc Mode does not get past a step* (or a pop-up stays): see the log; raise the matching timeout on **Advanced > Hidden Arc Mode**, or switch to **Show Arc Mode** on the Basic page. *A launcher / patcher is invisible and seems stuck* (Hidden Arc Mode hides it): press **CANCEL** on the row (that closes it), or switch to **Show Arc Mode** to see what it is asking. *Start is not clicked*: check *Auto-Click Start*, and raise **Give Up Clicking After** on **Advanced > Shared Settings**.
 9. *Accounts file damaged*: the previous version is `accounts.txt.bak` in the same folder.
 10. *Start over*: close the manager and delete `ArcManager.ini` (settings) - it is recreated with the defaults.
 

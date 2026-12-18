@@ -56,7 +56,7 @@ static const COLORREF cUpdateGreen = RGB(40, 150, 75);   // the Update Client bu
 
 enum {
     ID_TITLE = 800, ID_HDR1, ID_HDR2, ID_HDR3, ID_BLANKHINT, ID_STORAGEHINT, ID_VERSION,
-    ID_ADD = 810, ID_SHOWPW = 811, ID_GEAR = 812, ID_LOG = 813, ID_IMPORT = 814, ID_EXPORT = 815, ID_MODE = 816, ID_UPDATE = 817, ID_F1HINT = 818,
+    ID_ADD = 810, ID_SHOWPW = 811, ID_GEAR = 812, ID_LOG = 813, ID_IMPORT = 814, ID_EXPORT = 815, ID_MODE = 816, ID_UPDATE = 817, ID_F1HINT = 818, ID_STOPALL = 819,
     ID_TIMER = 1, ID_BGTIMER = 2, ID_PRIVTIMER = 3, ID_MARQUEE = 4, ID_TOOLHIDE = 5,
     ID_ROW_BASE = 1000
 };
@@ -545,6 +545,13 @@ static PidList PidsByNameList(const std::vector<Proc>& snap, const std::wstring&
 static PidList GamePids(const std::vector<Proc>& s) {
     if (S.privateMode) return PidsByNameList(s, S.privProcNames);   // private servers: the names from the settings
     return PidsByName(s, L"elementclient.exe", L"elementclient_64.exe");
+}
+// EVERY game client of BOTH server lists (OFFICIAL names + the PRIVATE process names), however it was started
+static PidList AllGamePids(const std::vector<Proc>& s) {
+    PidList out = PidsByName(s, L"elementclient.exe", L"elementclient_64.exe");
+    PidList priv = PidsByNameList(s, S.privProcNames);
+    for (size_t i = 0; i < priv.size(); i++) if (!Has(out, priv[i])) out.push_back(priv[i]);
+    return out;
 }
 // launcher.exe / patcher.exe started directly by one of the given Arc processes
 static PidList LauncherPidsOf(const std::vector<Proc>& snap, const PidList& arcPids) {
@@ -1983,7 +1990,7 @@ static bool g_hintScrolls = false;   // the plain-text warning is wider than its
 static HWND g_tipMain = NULL;   // tooltip control of the main window
 static void AddTip(HWND tt, HWND parent, HWND ctl, const wchar_t* text);
 static void DelTip(HWND tt, HWND parent, HWND ctl);
-static HWND g_panel, g_btnAdd, g_btnShowPw, g_btnImport, g_btnExport, g_btnMode, g_btnUpdate, g_btnGear, g_btnLog, g_lblBlank, g_lblStorage;
+static HWND g_panel, g_btnAdd, g_btnShowPw, g_btnImport, g_btnExport, g_btnMode, g_btnUpdate, g_btnStopAll, g_btnGear, g_btnLog, g_lblBlank, g_lblStorage;
 static int g_scroll = 0;
 static bool g_inLayout = false;
 
@@ -2509,6 +2516,7 @@ static void LayoutMain() {
     SetWindowPos(g_btnShowPw, NULL, 150, by + 4, 130, 22, f);
     if (g_btnMode) SetWindowPos(g_btnMode, NULL, std::max(230, (cw - 240) / 2), 12, 240, 40, f);
     if (g_btnUpdate) SetWindowPos(g_btnUpdate, NULL, UpdateBtnLeft(cw), 14, 130, 36, f);
+    if (g_btnStopAll) SetWindowPos(g_btnStopAll, NULL, X_STOP, 14, STOP_W, 36, f);   // the same column and width as the STOP buttons, the same height as Update Client
     if (g_btnImport) SetWindowPos(g_btnImport, NULL, 292, by, 80, 28, f);
     if (g_btnExport) SetWindowPos(g_btnExport, NULL, 378, by, 80, 28, f);
     if (g_lblF1) SetWindowPos(g_lblF1, NULL, cw - 16 - 56, 14, 56, 20, f);   // "Help~F1" in the upper right corner
@@ -2788,6 +2796,7 @@ static void DrawButton(const DRAWITEMSTRUCT* d) {
     SetBkMode(dc, TRANSPARENT);
     COLORREF bg = cBox, fg = cWhite;
     if (id == ID_UPDATE) bg = cUpdateGreen;
+    else if (id == ID_STOPALL) bg = cStopBg;
     else if (id != ID_ADD && id != ID_IMPORT && id != ID_EXPORT) {
         int kind = (id - ID_ROW_BASE) % 10;
         if (kind == K_SIGN) bg = cRed;
@@ -2800,6 +2809,16 @@ static void DrawButton(const DRAWITEMSTRUCT* d) {
     DeleteObject(b);
     SelectObject(dc, g_fontBold);
     SetTextColor(dc, fg);
+    if (id == ID_STOPALL) {   // two lines (STOP / ALL), centered both ways (DT_VCENTER only works for one line, so the height is measured)
+        RECT m = rc;
+        DrawTextW(dc, txt, -1, &m, DT_CENTER | DT_CALCRECT);
+        int th = m.bottom - m.top;
+        RECT t = rc;
+        t.top = rc.top + ((rc.bottom - rc.top) - th) / 2;
+        t.bottom = t.top + th;
+        DrawTextW(dc, txt, -1, &t, DT_CENTER);
+        return;
+    }
     DrawTextW(dc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -4109,6 +4128,86 @@ static void RefreshUpdateButton() {
     if (!g_btnUpdate) return;
     bool ok = !SignInBusy();
     if ((IsWindowEnabled(g_btnUpdate) != FALSE) != ok) { EnableWindow(g_btnUpdate, ok); InvalidateRect(g_btnUpdate, NULL, FALSE); }
+    if (g_btnStopAll) {   // STOP ALL is available while at least one game client (of either list) is running
+        bool any = !AllGamePids(Snapshot()).empty();
+        if ((IsWindowEnabled(g_btnStopAll) != FALSE) != any) { EnableWindow(g_btnStopAll, any); InvalidateRect(g_btnStopAll, NULL, FALSE); }
+    }
+}
+// Update Client: a small modal question with two buttons (a plain message box cannot have these captions)
+static bool g_askDone = false;
+static int g_askResult = 0;
+static LRESULT CALLBACK AskProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) { g_askResult = (LOWORD(wp) == IDOK) ? 1 : 0; g_askDone = true; return 0; }
+        break;
+    case WM_CLOSE: g_askResult = 0; g_askDone = true; return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+// returns true for the first button (OK), false for the second one (Cancel, also Esc / the X button)
+static bool AskTwoButtons(const wchar_t* title, const std::wstring& text, const wchar_t* okText, const wchar_t* cancelText) {
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc;
+        ZeroMemory(&wc, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = AskProc;
+        wc.hInstance = g_hInst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"ArcManagerAsk";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    const int cw = 520, ch = 170;
+    RECT wr = { 0, 0, cw, ch };
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    AdjustWindowRectEx(&wr, style, FALSE, ex);
+    int w = wr.right - wr.left, h = wr.bottom - wr.top;
+    RECT mr;
+    GetWindowRect(g_hwnd, &mr);
+    int x = mr.left + ((mr.right - mr.left) - w) / 2, y = mr.top + ((mr.bottom - mr.top) - h) / 3;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    HWND dlg = CreateWindowExW(ex, L"ArcManagerAsk", title, style, x, y, w, h, g_hwnd, NULL, g_hInst, NULL);
+    if (!dlg) return false;
+    HWND st = CreateWindowExW(0, L"STATIC", text.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT, 20, 18, cw - 40, 90, dlg, NULL, g_hInst, NULL);
+    HWND bo = CreateWindowExW(0, L"BUTTON", okText, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 20, 122, 300, 32, dlg, (HMENU)(INT_PTR)IDOK, g_hInst, NULL);
+    HWND bc = CreateWindowExW(0, L"BUTTON", cancelText, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 332, 122, cw - 20 - 332, 32, dlg, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
+    SendMessageW(st, WM_SETFONT, (WPARAM)g_font, TRUE);
+    SendMessageW(bo, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    SendMessageW(bc, WM_SETFONT, (WPARAM)g_font, TRUE);
+    g_askDone = false;
+    g_askResult = 0;
+    EnableWindow(g_hwnd, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetForegroundWindow(dlg);
+    SetFocus(bc);   // the safe choice is the default one
+    MSG m;
+    while (!g_askDone) {
+        BOOL got = GetMessageW(&m, NULL, 0, 0);
+        if (got == 0) { PostQuitMessage((int)m.wParam); break; }   // the program is closing: pass that on
+        if (got < 0) break;
+        if (!IsDialogMessageW(dlg, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+    EnableWindow(g_hwnd, TRUE);
+    DestroyWindow(dlg);
+    SetForegroundWindow(g_hwnd);
+    return g_askResult == 1;
+}
+// STOP ALL: force closes every game client of both lists (OFFICIAL and PRIVATE), however they were started
+static void StopAllClients() {
+    PidList all = AllGamePids(Snapshot());
+    if (all.empty()) return;
+    if (S.confirmStop) {
+        std::wstring q = L"Force close ALL " + std::to_wstring((long long)all.size()) + L" running game client(s)?\n\nThis ends them immediately. Anything unsaved in the game is lost.";
+        if (MessageBoxW(g_hwnd, q.c_str(), L"Stop all clients", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    }
+    int closed = 0;
+    for (size_t k = 0; k < all.size(); k++) if (KillPid(all[k])) closed++;
+    Log(L"STOP ALL button: closed " + std::to_wstring((long long)closed) + L" of " + std::to_wstring((long long)all.size()) + L" game client(s)");
+    if (closed < (int)all.size()) Msg(L"Some game clients could not be closed. Close them yourself (Task Manager).", L"Stop all clients");
 }
 static void UpdateClient() {
     if (SignInBusy()) { Msg(L"A sign-in is in progress. Wait for it to finish, or cancel it first.", L"Update Client"); return; }
@@ -4119,6 +4218,25 @@ static void UpdateClient() {
                            : L"Set it with the gear icon > Basic > Patcher Location.";
         Msg(m.c_str(), L"Update Client");
         return;
+    }
+    {   // open game clients would block the patcher from writing its files: ask, then close them (nothing is asked when none is running)
+        PidList running = AllGamePids(Snapshot());
+        if (!running.empty()) {
+            std::wstring q = L"Open game client(s) detected, must be closed to continue with the update...\n\n"
+                             L"Running now: " + std::to_wstring((long long)running.size()) + L" game client(s).\n"
+                             L"Closing is immediate (the same as STOP); anything not saved in the game is lost.";
+            if (!AskTwoButtons(L"Update Client", q, L"FORCE CLOSE ALL CLIENTS && UPDATE", L"CANCEL UPDATE")) {
+                Log(L"Update Client: cancelled (" + std::to_wstring((long long)running.size()) + L" game client(s) running)");
+                return;
+            }
+            Log(L"Update Client: closing " + std::to_wstring((long long)running.size()) + L" game client(s) first");
+            for (size_t k = 0; k < running.size(); k++) KillPid(running[k]);
+            for (int wait = 0; wait < 25 && !AllGamePids(Snapshot()).empty(); wait++) Sleep(200);   // up to 5 seconds until they are really gone
+            if (!AllGamePids(Snapshot()).empty()) {
+                Msg(L"A game client could not be closed, so the update was not started.\n\nClose it yourself and try again.", L"Update Client");
+                return;
+            }
+        }
     }
     std::wstring cmd = L"\"" + path + L"\"";
     const std::wstring& flags = S.privateMode ? S.privPatcherFlags : S.patcherFlags;
@@ -4176,6 +4294,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!S.showStorageHint) ShowWindow(g_lblStorage, SW_HIDE);
         g_btnMode = MakeButton(hwnd, ID_MODE, L"", std::max(230, (int)((cr.right - 240) / 2)), 12, 240, 40);
         g_btnUpdate = MakeButton(hwnd, ID_UPDATE, L"Update Client", UpdateBtnLeft(cr.right), 14, 130, 36);
+        g_btnStopAll = MakeButton(hwnd, ID_STOPALL, L"STOP\nALL", X_STOP, 14, STOP_W, 36);
+        EnableWindow(g_btnStopAll, FALSE);   // enabled by the timer while a game client is running
         g_btnImport = MakeButton(hwnd, ID_IMPORT, L"Import...", 292, 0, 80, 28);
         g_btnExport = MakeButton(hwnd, ID_EXPORT, L"Export...", 378, 0, 80, 28);
         g_btnLog = MakeButton(hwnd, ID_LOG, L"", cr.right - 16 - 28 - 8 - 28, 0, 28, 28);
@@ -4189,6 +4309,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         AddTip(g_tipMain, hwnd, g_btnMode, L"OFFICIAL Servers = the game through Arc. PRIVATE Servers = private servers (no Arc). Each mode has its own account list. Click to switch.");
         AddTip(g_tipMain, hwnd, g_btnUpdate, L"Opens the game's launcher / patcher so you can update the game client (no sign-in needed). Updates are NOT detected automatically - keep the client up to date yourself. Set the location with the gear icon (Basic page for OFFICIAL, Private Servers page for PRIVATE).");
+        AddTip(g_tipMain, hwnd, g_btnStopAll, L"Force closes ALL running game clients - OFFICIAL and PRIVATE, however they were started. Greyed out while no game client is running.");
         AddTip(g_tipMain, hwnd, g_btnImport, L"Add accounts from a text file (same format as accounts.txt). Accounts already in the list are skipped.");
         AddTip(g_tipMain, hwnd, g_btnExport, L"Save the accounts list to a text file. The file contains the passwords as plain text.");
         AddTip(g_tipMain, hwnd, g_btnLog, L"View log");
@@ -4276,6 +4397,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetPrivateMode(!S.privateMode);
         } else if (id == ID_UPDATE && note == BN_CLICKED) {
             UpdateClient();
+        } else if (id == ID_STOPALL && note == BN_CLICKED) {
+            StopAllClients();
+            RefreshUpdateButton();
         } else if (id == ID_IMPORT && note == BN_CLICKED) {
             ImportAccounts();
         } else if (id == ID_EXPORT && note == BN_CLICKED) {
